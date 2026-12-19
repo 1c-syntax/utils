@@ -27,6 +27,7 @@ import java.io.File;
 import java.net.URI;
 
 import static org.assertj.core.api.Assertions.assertThat;
+import static org.assertj.core.api.Assertions.assertThatThrownBy;
 
 class AbsoluteTest {
 
@@ -335,5 +336,178 @@ class AbsoluteTest {
     // then
     assertThat(path.toString()).contains("[folder]");
     assertThat(path.toString()).endsWith("test[1].bsl");
+  }
+
+  @Test
+  void testFileUriWithFragment() {
+    // given
+    var baseUri = Absolute.uri(new File("/fake.bsl"));
+    var expectedUri = URI.create(baseUri + "#1");
+
+    // when
+    var uriFromString = Absolute.uri(baseUri + "#1");
+    var uriFromUri = Absolute.uri(expectedUri);
+
+    // then
+    assertThat(uriFromString)
+      .isEqualTo(expectedUri)
+      .hasScheme("file")
+      .hasNoQuery()
+      .hasFragment("1");
+    assertThat(uriFromUri).isEqualTo(expectedUri);
+    assertThat(Absolute.uri(uriFromString)).isEqualTo(expectedUri);
+    assertThat(Absolute.uri(uriFromString.toString())).isEqualTo(expectedUri);
+  }
+
+  @Test
+  void testFileUriWithQueryAndFragment() {
+    // given
+    var baseUri = Absolute.uri(new File("/fake.bsl"));
+    var queryOnlyExpected = URI.create(baseUri + "?ver=1&mode=diff");
+    var queryAndFragmentExpected = URI.create(baseUri + "?ver=1&mode=diff#section-2");
+
+    // when
+    var queryOnlyFromString = Absolute.uri(baseUri + "?ver=1&mode=diff");
+    var queryOnlyFromUri = Absolute.uri(queryOnlyExpected);
+    var bothFromString = Absolute.uri(baseUri + "?ver=1&mode=diff#section-2");
+    var bothFromUri = Absolute.uri(queryAndFragmentExpected);
+
+    // then
+    assertThat(queryOnlyFromString)
+      .isEqualTo(queryOnlyExpected)
+      .hasQuery("ver=1&mode=diff")
+      .hasNoFragment();
+    assertThat(queryOnlyFromUri).isEqualTo(queryOnlyExpected);
+    assertThat(bothFromString)
+      .isEqualTo(queryAndFragmentExpected)
+      .hasQuery("ver=1&mode=diff")
+      .hasFragment("section-2");
+    assertThat(bothFromUri).isEqualTo(queryAndFragmentExpected);
+    assertThat(Absolute.uri(bothFromString)).isEqualTo(queryAndFragmentExpected);
+    assertThat(Absolute.uri(bothFromString.toString())).isEqualTo(queryAndFragmentExpected);
+  }
+
+  @Test
+  void testFileUriWithEncodedHashInPathAndFragment() {
+    // given
+    var file = new File("/git/foo#bar.bsl");
+    var baseUri = Absolute.uri(file);
+
+    // when
+    var plainFromString = Absolute.uri(baseUri.toString());
+    var withFragmentFromString = Absolute.uri(baseUri + "#1");
+    var withFragmentFromUri = Absolute.uri(URI.create(baseUri + "#1"));
+
+    // then
+    assertThat(plainFromString.getPath()).endsWith("foo#bar.bsl");
+    assertThat(plainFromString).hasNoFragment();
+    assertThat(withFragmentFromString.getPath()).endsWith("foo#bar.bsl");
+    assertThat(withFragmentFromString.getRawPath()).endsWith("foo%23bar.bsl");
+    assertThat(withFragmentFromString).hasFragment("1");
+    assertThat(withFragmentFromUri).isEqualTo(withFragmentFromString);
+  }
+
+  @Test
+  void testFileUriWithUnsafeCharactersInQueryAndFragment() {
+    // given
+    var baseUri = Absolute.uri(new File("/fake.bsl"));
+    var uriString = baseUri + "?q=a+b&c=100%&n=тест#L 10[1]";
+
+    // when
+    var uri = Absolute.uri(uriString);
+
+    // then
+    assertThat(uri)
+      .hasScheme("file")
+      .hasQuery("q=a+b&c=100%&n=тест")
+      .hasFragment("L 10[1]");
+    assertThat(uri.getRawQuery()).isEqualTo("q=a+b&c=100%25&n=%D1%82%D0%B5%D1%81%D1%82");
+    assertThat(uri.getRawFragment()).isEqualTo("L%2010%5B1%5D");
+    assertThat(Absolute.uri(uri)).isEqualTo(uri);
+    assertThat(Absolute.uri(uri.toString())).isEqualTo(uri);
+  }
+
+  @Test
+  void testUncFileUriWithQueryAndFragment() {
+    // given
+    var uriString = "file://server:1234/c%24/fake.bsl?ver=1#frag";
+
+    // when
+    var fromString = Absolute.uri(uriString);
+    var fromUri = Absolute.uri(URI.create(uriString));
+
+    // then
+    assertThat(fromString)
+      .hasScheme("file")
+      .hasHost("server")
+      .hasPort(1234)
+      .hasQuery("ver=1")
+      .hasFragment("frag");
+    assertThat(fromString.getPath())
+      .endsWith("fake.bsl")
+      .contains("$");
+    assertThat(fromUri).isEqualTo(fromString);
+  }
+
+  @Test
+  void testNotebookCellUrisPreserveDistinctFragments() {
+    // given
+    var cell1String = "vscode-notebook-cell:/git/notebook.ipynb#ch0000001";
+    var cell2String = "vscode-notebook-cell:/git/notebook.ipynb#ch0000002";
+
+    // when
+    var cell1 = Absolute.uri(cell1String);
+    var cell2 = Absolute.uri(cell2String);
+
+    // then
+    assertThat(cell1)
+      .hasScheme("vscode-notebook-cell")
+      .hasFragment("ch0000001")
+      .isNotEqualTo(cell2);
+    assertThat(cell2)
+      .hasScheme("vscode-notebook-cell")
+      .hasFragment("ch0000002");
+    assertThat(Absolute.uri(cell1)).isEqualTo(cell1);
+    assertThat(Absolute.uri(cell2)).isEqualTo(cell2);
+  }
+
+  @Test
+  void testUntitledUriWithFragment() {
+    // given
+    var uriString = "untitled:Untitled-1#1";
+
+    // when
+    var uri = Absolute.uri(uriString);
+
+    // then
+    assertThat(uri)
+      .hasScheme("untitled")
+      .hasFragment("1");
+    assertThat(Absolute.uri(uri)).isEqualTo(uri);
+  }
+
+  @Test
+  void testGitLensUriWithFragmentPreservesQueryInPath() {
+    // given
+    var uriString = "gitlens://d5ff5b3/d%3A/git/repo/src/cf/Documents/Some/Ext/ObjectModule.bsl?%7B%22path%22%3A%22%2Fd%3A%2Fgit%2Frepo%2Fsrc%2Fcf%2FDocuments%2FSome%2FExt%2FObjectModule.bsl%22%2C%22ref%22%3A%22d5ff5b3c52bdd1f26f838944ec99f62346d2771b%22%2C%22repoPath%22%3A%22d%3A%2Fgit%2Frepo%22%7D#L10";
+
+    // when
+    var uri = Absolute.uri(uriString);
+
+    // then
+    assertThat(uri.getPath()).endsWith("\"repoPath\":\"d:/git/repo\"}");
+    assertThat(uri).hasFragment("L10");
+    assertThat(Absolute.uri(uri)).isEqualTo(uri);
+  }
+
+  @Test
+  void testPathFromUriWithFragmentThrowsIllegalArgumentException() {
+    // given
+    var baseUri = Absolute.uri(new File("/fake.bsl"));
+    var fragmentUri = URI.create(baseUri + "#1");
+
+    // when / then
+    assertThatThrownBy(() -> Absolute.path(fragmentUri))
+      .isInstanceOf(IllegalArgumentException.class);
   }
 }

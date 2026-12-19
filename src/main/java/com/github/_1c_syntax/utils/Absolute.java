@@ -23,6 +23,7 @@ package com.github._1c_syntax.utils;
 
 import lombok.SneakyThrows;
 import lombok.experimental.UtilityClass;
+import org.jspecify.annotations.Nullable;
 
 import java.io.File;
 import java.net.MalformedURLException;
@@ -32,6 +33,8 @@ import java.net.URL;
 import java.net.URLDecoder;
 import java.nio.charset.StandardCharsets;
 import java.nio.file.Path;
+import java.util.HexFormat;
+import java.util.Objects;
 
 /**
  * Приведение файловых путей и URI к каноническому абсолютному виду.
@@ -41,7 +44,8 @@ import java.nio.file.Path;
  * сегменты {@code .}/{@code ..} схлопываются через каноникализацию файла, регистр и разделители
  * приводятся к виду файловой системы. Для {@code file:}-URI дополнительно нормализуется
  * процентное кодирование спецсимволов и восстанавливается authority, чтобы форма URI совпадала с
- * той, что отдаёт JDK для канонического файла.
+ * той, что отдаёт JDK для канонического файла. Компонент {@code #fragment} сохраняется для всех
+ * схем, а {@code ?query} — для {@code file:}-URI, при этом каноникализируется базовый путь файла.
  *
  * <p>Благодаря этому URI/путь можно использовать как стабильный ключ (например, документа в
  * рабочей области), не опасаясь, что тот же файл придёт в другой записи.
@@ -49,18 +53,42 @@ import java.nio.file.Path;
 @UtilityClass
 public final class Absolute {
 
+  private static final int ASCII_UPPER_BOUND = 0x80;
+  private static final int PERCENT_TRIPLET_LENGTH = 3;
+  private static final int SECOND_HEX_OFFSET = 2;
+  private static final String FILE_SCHEME = "file";
+  private static final String FILE_SCHEME_PREFIX = "file:";
+  private static final String SAFE_QUERY_OR_FRAGMENT_PUNCTUATION = "-._~!$&'()*+,;=:@/?";
+  private static final HexFormat UPPER_HEX = HexFormat.of().withUpperCase();
+  private static final boolean[] SAFE_QUERY_OR_FRAGMENT_CHARS = createSafeQueryOrFragmentChars();
+
   /**
    * Разбирает строковый URI и приводит его к каноническому абсолютному виду.
    *
    * <p>Если строка не является корректным URL, она интерпретируется как {@link URI} и обрабатывается
-   * через {@link #uri(URI)}.
+   * через {@link #uri(URI)}. Компонент {@code #fragment} сохраняется для всех схем, а {@code ?query}
+   * — для {@code file:}-URI.
    *
    * @param uri строковое представление URI
    * @return канонический абсолютный URI
    */
   public static URI uri(String uri) {
+    var fragmentIndex = uri.indexOf('#');
+    var basePart = fragmentIndex >= 0 ? uri.substring(0, fragmentIndex) : uri;
+    var rawFragment = fragmentIndex >= 0 ? uri.substring(fragmentIndex + 1) : null;
+
+    String rawQuery = null;
+    if (isFileSchemePrefix(basePart)) {
+      var queryIndex = basePart.indexOf('?');
+      if (queryIndex >= 0) {
+        rawQuery = basePart.substring(queryIndex + 1);
+        basePart = basePart.substring(0, queryIndex);
+      }
+    }
+
+    URI canonicalBase;
     try {
-      var url = new URL(uri.replace("+", "%2B").replace("%%", "%25%"));
+      var url = new URL(basePart.replace("+", "%2B").replace("%%", "%25%"));
       var decodedPath = URLDecoder.decode(url.getPath(), StandardCharsets.UTF_8);
       var decodedUri = new URI(
         url.getProtocol(),
@@ -69,26 +97,44 @@ public final class Absolute {
         url.getPort(),
         decodedPath,
         url.getQuery(),
-        url.getRef()
+        null
       );
 
-      return checkFileAuthorityAndReturnURI(decodedUri);
+      canonicalBase = checkFileAuthorityAndReturnURI(decodedUri);
     } catch (MalformedURLException | URISyntaxException e) {
-      return uri(URI.create(uri));
+      canonicalBase = uri(URI.create(basePart));
     }
+
+    return appendQueryAndFragment(canonicalBase, rawQuery, rawFragment);
   }
 
   /**
    * Приводит URI к каноническому абсолютному виду, нормализуя процентное кодирование пути и,
    * для {@code file:}-URI без authority, восстанавливая её через каноникализацию файла.
+   * Компонент {@code #fragment} сохраняется для всех схем, а {@code ?query} — для иерархических
+   * {@code file:}-URI.
    *
    * @param uri исходный URI
    * @return канонический абсолютный URI
    */
   public static URI uri(URI uri) {
-    var decodedUri = URI.create(uri.getScheme() + ":" + encodePath(uri.getSchemeSpecificPart()));
+    var scheme = uri.getScheme();
+    var rawFragment = uri.getRawFragment();
 
-    return checkFileAuthorityAndReturnURI(decodedUri);
+    if (isFileScheme(scheme) && !uri.isOpaque()) {
+      var rawQuery = uri.getRawQuery();
+      var path = Objects.requireNonNullElse(uri.getPath(), "");
+      var basePart = uri.getRawAuthority() != null
+        ? "//" + uri.getRawAuthority() + encodePath(path)
+        : encodePath(path);
+      var decodedUri = URI.create(scheme + ":" + basePart);
+      var canonicalBase = checkFileAuthorityAndReturnURI(decodedUri);
+      return appendQueryAndFragment(canonicalBase, rawQuery, rawFragment);
+    }
+
+    var decodedUri = URI.create(scheme + ":" + encodePath(uri.getSchemeSpecificPart()));
+    var canonicalBase = checkFileAuthorityAndReturnURI(decodedUri);
+    return appendQueryAndFragment(canonicalBase, null, rawFragment);
   }
 
   /**
@@ -163,10 +209,85 @@ public final class Absolute {
   }
 
   private static URI checkFileAuthorityAndReturnURI(URI uri) {
-    if ("file".equals(uri.getScheme()) && uri.getAuthority() == null) {
+    if (isFileScheme(uri.getScheme()) && !uri.isOpaque() && uri.getAuthority() == null) {
       return path(new File(uri)).toUri();
     }
 
     return uri;
+  }
+
+  private static boolean isFileScheme(@Nullable String scheme) {
+    return FILE_SCHEME.equalsIgnoreCase(scheme);
+  }
+
+  private static boolean isFileSchemePrefix(String uri) {
+    return uri.regionMatches(true, 0, FILE_SCHEME_PREFIX, 0, FILE_SCHEME_PREFIX.length());
+  }
+
+  private static URI appendQueryAndFragment(
+    URI baseUri,
+    @Nullable String rawQuery,
+    @Nullable String rawFragment
+  ) {
+    if (rawQuery == null && rawFragment == null) {
+      return baseUri;
+    }
+
+    var result = new StringBuilder(baseUri.toString());
+    if (rawQuery != null) {
+      result.append('?').append(encodeQueryOrFragment(rawQuery));
+    }
+    if (rawFragment != null) {
+      result.append('#').append(encodeQueryOrFragment(rawFragment));
+    }
+    return URI.create(result.toString());
+  }
+
+  private static String encodeQueryOrFragment(String component) {
+    var result = new StringBuilder(component.length());
+    var length = component.length();
+    for (int i = 0; i < length; i++) {
+      var ch = component.charAt(i);
+      if (ch == '%' && isValidPercentTriplet(component, i)) {
+        result.append(component, i, i + PERCENT_TRIPLET_LENGTH);
+        i += SECOND_HEX_OFFSET;
+      } else if (ch < ASCII_UPPER_BOUND && SAFE_QUERY_OR_FRAGMENT_CHARS[ch]) {
+        result.append(ch);
+      } else {
+        var charCount = Character.charCount(component.codePointAt(i));
+        appendPercentEncoded(result, component.substring(i, i + charCount));
+        i += charCount - 1;
+      }
+    }
+    return result.toString();
+  }
+
+  private static boolean isValidPercentTriplet(String value, int index) {
+    return index + SECOND_HEX_OFFSET < value.length()
+      && HexFormat.isHexDigit(value.charAt(index + 1))
+      && HexFormat.isHexDigit(value.charAt(index + SECOND_HEX_OFFSET));
+  }
+
+  private static void appendPercentEncoded(StringBuilder result, String value) {
+    for (var b : value.getBytes(StandardCharsets.UTF_8)) {
+      result.append('%').append(UPPER_HEX.toHexDigits(b));
+    }
+  }
+
+  private static boolean[] createSafeQueryOrFragmentChars() {
+    var table = new boolean[ASCII_UPPER_BOUND];
+    for (char c = 'a'; c <= 'z'; c++) {
+      table[c] = true;
+    }
+    for (char c = 'A'; c <= 'Z'; c++) {
+      table[c] = true;
+    }
+    for (char c = '0'; c <= '9'; c++) {
+      table[c] = true;
+    }
+    for (int i = 0; i < SAFE_QUERY_OR_FRAGMENT_PUNCTUATION.length(); i++) {
+      table[SAFE_QUERY_OR_FRAGMENT_PUNCTUATION.charAt(i)] = true;
+    }
+    return table;
   }
 }
