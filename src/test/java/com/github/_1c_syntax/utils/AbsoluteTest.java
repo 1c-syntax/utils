@@ -22,6 +22,8 @@
 package com.github._1c_syntax.utils;
 
 import org.junit.jupiter.api.Test;
+import org.junit.jupiter.api.condition.DisabledOnOs;
+import org.junit.jupiter.api.condition.OS;
 
 import java.io.File;
 import java.net.URI;
@@ -508,6 +510,55 @@ class AbsoluteTest {
 
     // when / then
     assertThatThrownBy(() -> Absolute.path(fragmentUri))
+      .isInstanceOf(IllegalArgumentException.class);
+  }
+
+  @Test
+  @DisabledOnOs(OS.WINDOWS)
+  void testFileUriWithDoubleLeadingSlashPreservesEmptyAuthority() {
+    // given
+    var normalString = "file:///tmp/a";
+    var normalUri = URI.create(normalString);
+    var doubleSlashString = "file:////tmp/a";
+    var doubleSlashUri = URI.create(doubleSlashString);
+    var doubleSlashWithFragmentString = "file:////tmp/a#1";
+    var doubleSlashWithFragmentUri = URI.create(doubleSlashWithFragmentString);
+
+    // when
+    var normalFromString = Absolute.uri(normalString);
+    var normalFromUri = Absolute.uri(normalUri);
+    var doubleSlashFromString = Absolute.uri(doubleSlashString);
+    var doubleSlashFromUri = Absolute.uri(doubleSlashUri);
+    var doubleSlashFragmentFromString = Absolute.uri(doubleSlashWithFragmentString);
+    var doubleSlashFragmentFromUri = Absolute.uri(doubleSlashWithFragmentUri);
+
+    // then
+    assertThat(normalFromUri).isEqualTo(normalFromString);
+    assertThat(doubleSlashFromUri).isEqualTo(doubleSlashFromString).isEqualTo(normalFromString);
+    assertThat(doubleSlashFragmentFromUri)
+      .isEqualTo(doubleSlashFragmentFromString)
+      .hasFragment("1");
+    assertThat(Absolute.path(doubleSlashUri)).isEqualTo(Absolute.path(normalFromString));
+    assertThat(Absolute.uri(URI.create("file:////"))).isEqualTo(Absolute.uri("file:////"));
+  }
+
+  @Test
+  void testFileUriWithFourSlashesPreservesEmptyAuthorityInUriOverload() {
+    // when / then — file://// не должна собираться в невалидный file://
+    assertThat(Absolute.uri(URI.create("file:////")))
+      .isEqualTo(Absolute.uri(new File("/")));
+  }
+
+  @Test
+  void testOpaqueFileUriThrowsIllegalArgumentExceptionInBothOverloads() {
+    // given
+    var opaqueString = "file:relative.bsl#1";
+    var opaqueUri = URI.create(opaqueString);
+
+    // when / then
+    assertThatThrownBy(() -> Absolute.uri(opaqueString))
+      .isInstanceOf(IllegalArgumentException.class);
+    assertThatThrownBy(() -> Absolute.uri(opaqueUri))
       .isInstanceOf(IllegalArgumentException.class);
   }
 }

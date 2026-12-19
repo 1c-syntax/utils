@@ -123,10 +123,15 @@ public final class Absolute {
 
     if (isFileScheme(scheme) && !uri.isOpaque()) {
       var rawQuery = uri.getRawQuery();
-      var path = Objects.requireNonNullElse(uri.getPath(), "");
-      var basePart = uri.getRawAuthority() != null
-        ? "//" + uri.getRawAuthority() + encodePath(path)
-        : encodePath(path);
+      var encodedPath = encodePath(Objects.requireNonNullElse(uri.getPath(), ""));
+      String basePart;
+      if (uri.getRawAuthority() != null) {
+        basePart = "//" + uri.getRawAuthority() + encodedPath;
+      } else if (encodedPath.startsWith("//")) {
+        basePart = "//" + encodedPath;
+      } else {
+        basePart = encodedPath;
+      }
       var decodedUri = URI.create(scheme + ":" + basePart);
       var canonicalBase = checkFileAuthorityAndReturnURI(decodedUri);
       return appendQueryAndFragment(canonicalBase, rawQuery, rawFragment);
@@ -209,7 +214,7 @@ public final class Absolute {
   }
 
   private static URI checkFileAuthorityAndReturnURI(URI uri) {
-    if (isFileScheme(uri.getScheme()) && !uri.isOpaque() && uri.getAuthority() == null) {
+    if (isFileScheme(uri.getScheme()) && uri.getAuthority() == null) {
       return path(new File(uri)).toUri();
     }
 
@@ -246,17 +251,19 @@ public final class Absolute {
   private static String encodeQueryOrFragment(String component) {
     var result = new StringBuilder(component.length());
     var length = component.length();
-    for (int i = 0; i < length; i++) {
-      var ch = component.charAt(i);
-      if (ch == '%' && isValidPercentTriplet(component, i)) {
-        result.append(component, i, i + PERCENT_TRIPLET_LENGTH);
-        i += SECOND_HEX_OFFSET;
+    var index = 0;
+    while (index < length) {
+      var ch = component.charAt(index);
+      if (ch == '%' && isValidPercentTriplet(component, index)) {
+        result.append(component, index, index + PERCENT_TRIPLET_LENGTH);
+        index += PERCENT_TRIPLET_LENGTH;
       } else if (ch < ASCII_UPPER_BOUND && SAFE_QUERY_OR_FRAGMENT_CHARS[ch]) {
         result.append(ch);
+        index++;
       } else {
-        var charCount = Character.charCount(component.codePointAt(i));
-        appendPercentEncoded(result, component.substring(i, i + charCount));
-        i += charCount - 1;
+        var charCount = Character.charCount(component.codePointAt(index));
+        appendPercentEncoded(result, component.substring(index, index + charCount));
+        index += charCount;
       }
     }
     return result.toString();
